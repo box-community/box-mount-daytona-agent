@@ -1,0 +1,17 @@
+[project]
+name = "box-mount-daytona-agent"
+version = "0.1.0"
+description = "An AI agent analyses Box content inside a Daytona sandbox, via Box Mount"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "box-sdk-gen[jwt]>=1.17.0",
+    "daytona[v0-sdk]>=2.3,<3",
+    "fastapi>=0.115",
+    "langchain>=1.4.3",
+    "langchain-anthropic>=1.7.4",
+    "langchain-daytona-data-analysis>=1.0.0",
+    "python-dotenv>=1.0",
+    "uvicorn>=0.30",
+]

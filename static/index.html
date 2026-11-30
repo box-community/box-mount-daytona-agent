@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en" class="h-full">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Box Mount + Daytona agent</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: 'Inter', system-ui, sans-serif; }
+  .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #334155; border-radius: 5px; }
+  .beat-btn:disabled, button:disabled { opacity: .35; cursor: not-allowed; }
+  .k { color: #c084fc; } .s { color: #86efac; } .c { color: #64748b; font-style: italic; }
+  .n { color: #fbbf24; } .f { color: #60a5fa; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+  .caret { display:inline-block; width:9px; height:18px; background:#34d399; vertical-align:-3px; animation: blink 1s step-end infinite; }
+</style>
+</head>
+<body class="h-full bg-slate-950 text-slate-100">
+<div class="h-full flex flex-col">
+
+  <header class="flex items-center justify-between px-8 py-4 border-b border-slate-800 shrink-0">
+    <div class="flex items-center gap-4">
+      <div class="text-2xl font-bold tracking-tight">Box Mount <span class="text-slate-500 font-normal">+</span> Daytona</div>
+      <div class="text-slate-500 text-base">an AI agent working on Box content inside a sandbox</div>
+    </div>
+    <div class="text-right">
+      <div class="text-xs uppercase tracking-widest text-slate-500">Sandbox</div>
+      <div id="b-sbid" class="mono text-lg text-slate-300">none</div>
+    </div>
+  </header>
+
+  <!-- ===================== PANEL B ===================== -->
+  <div id="panel-b" class="flex flex-1 flex-col min-h-0">
+    <div class="px-8 py-4 border-b border-slate-800 shrink-0">
+      <div class="flex gap-3">
+        <input id="b-prompt" class="flex-1 bg-slate-900 border border-slate-700 focus:border-emerald-500 outline-none rounded-lg px-4 py-3 text-base" />
+        <button id="b-run" class="px-7 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold transition">Run</button>
+      </div>
+      <div id="b-presets" class="flex gap-2 mt-3 flex-wrap"></div>
+    </div>
+
+    <div class="px-8 py-3 border-b border-slate-800 shrink-0 flex items-center gap-3 overflow-x-auto">
+      <span class="mono text-xs uppercase tracking-widest text-slate-500 shrink-0">Steps</span>
+      <div id="b-steps" class="flex gap-2"></div>
+      <span id="b-phase" class="mono text-sm text-slate-400 ml-auto shrink-0">idle</span>
+    </div>
+
+    <div class="flex-1 flex min-h-0">
+      <section class="w-1/2 flex flex-col border-r border-slate-800 min-w-0">
+        <div class="px-6 py-2 border-b border-slate-800 bg-slate-900/50 flex items-baseline gap-3">
+          <span class="mono text-xs uppercase tracking-widest text-sky-400">The agent</span>
+          <span class="text-xs text-slate-500">reasoning and generated code · runs on this laptop</span>
+        </div>
+        <div id="b-agent" class="flex-1 overflow-auto p-6 space-y-4"></div>
+      </section>
+      <section class="w-1/2 flex flex-col min-w-0">
+        <div class="px-6 py-2 border-b border-slate-800 bg-slate-900/50 flex items-baseline gap-3">
+          <span class="mono text-xs uppercase tracking-widest text-emerald-400">The sandbox</span>
+          <span id="b-out-sub" class="text-xs text-slate-500">Box folder mounted at /mnt/box · runs in Daytona</span>
+        </div>
+        <div id="b-out" class="flex-1 overflow-auto p-6 space-y-4"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+const esc = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+// ---------- panel B ----------
+const agentEl = document.getElementById('b-agent');
+const outEl = document.getElementById('b-out');
+let curCodeEl = null;   // code block currently streaming, in the agent pane
+let curSayEl = null;    // prose block currently streaming, in the agent pane
+const stepsEl = document.getElementById('b-steps');
+const phaseEl = document.getElementById('b-phase');
+const promptEl = document.getElementById('b-prompt');
+const runBtn = document.getElementById('b-run');
+const bSbid = document.getElementById('b-sbid');
+
+// Single pass over the raw code. The old version ran one regex per token type
+// over already-highlighted HTML, so the string regex matched the quotes inside
+// earlier <span class="c"> tags and produced garbage like class="cclass=...
+const TOKEN = new RegExp([
+  '(#[^\\n]*)',                                                   // 1 comment
+  '((?:[rbfRBF]{0,2})(?:"""[\\s\\S]*?(?:"""|$)|\'\'\'[\\s\\S]*?(?:\'\'\'|$)' +
+    '|"(?:[^"\\\\\\n]|\\\\.)*"?|\'(?:[^\'\\\\\\n]|\\\\.)*\'?))',  // 2 string
+  '\\b(import|from|as|def|return|if|elif|else|for|while|in|not|and|or|None|True|False' +
+    '|try|except|finally|with|lambda|print|class|pass|break|continue)\\b', // 3 keyword
+  '\\b(\\d+(?:\\.\\d+)?)\\b',                                      // 4 number
+].join('|'), 'g');
+function highlight(code) {
+  let out = '', last = 0, m;
+  TOKEN.lastIndex = 0;
+  while ((m = TOKEN.exec(code)) !== null) {
+    if (m[0] === '') { TOKEN.lastIndex++; continue; }
+    out += esc(code.slice(last, m.index));
+    const cls = m[1] ? 'c' : m[2] ? 's' : m[3] ? 'k' : 'n';
+    out += '<span class="' + cls + '">' + esc(m[0]) + '</span>';
+    last = m.index + m[0].length;
+  }
+  return out + esc(code.slice(last));
+}
+function addStepPill(n) {
+  const p = document.createElement('div');
+  p.id = 'step-' + n;
+  p.className = 'mono text-xs px-3 py-1.5 rounded-full border border-amber-600 bg-amber-950/40 text-amber-300 whitespace-nowrap';
+  p.textContent = 'step ' + n + ' · writing';
+  stepsEl.appendChild(p);
+}
+function setStep(n, text, cls) {
+  const p = document.getElementById('step-' + n);
+  if (p) { p.textContent = 'step ' + n + ' · ' + text; p.className = 'mono text-xs px-3 py-1.5 rounded-full whitespace-nowrap ' + cls; }
+}
+function outBlock(title, body, mono = true) {
+  const w = document.createElement('div');
+  w.innerHTML = '<div class="mono text-xs uppercase tracking-widest text-slate-500 mb-2">' + esc(title) + '</div>' +
+    '<pre class="' + (mono ? 'mono ' : '') + 'text-[13px] whitespace-pre-wrap text-slate-300 bg-slate-900/60 rounded-lg p-4 overflow-x-auto">' + esc(body) + '</pre>';
+  outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+}
+
+const bHandlers = {
+  prompt: () => {},
+  phase: d => phaseEl.textContent = d.text,
+  sandbox: d => bSbid.textContent = d.sandbox_id.slice(0, 8),
+  uploaded: d => outBlock('uploaded', d.name + '  (' + d.mb + ' MB)'),
+  say: d => {
+    if (!curSayEl) {
+      curSayEl = document.createElement('div');
+      curSayEl.className = 'text-sky-300 text-[15px] leading-relaxed';
+      agentEl.appendChild(curSayEl);
+    }
+    curSayEl.textContent += d.text;
+    agentEl.scrollTop = agentEl.scrollHeight;
+  },
+  step_start: d => {
+    addStepPill(d.step);
+    curSayEl = null;                       // prose after this belongs to a new block
+    curCodeEl = document.createElement('pre');
+    curCodeEl.className = 'mono text-[14px] leading-relaxed whitespace-pre-wrap ' +
+      'text-slate-200 bg-slate-900/60 rounded-lg p-4 overflow-x-auto';
+    agentEl.appendChild(curCodeEl);
+    agentEl.scrollTop = agentEl.scrollHeight;
+  },
+  code: d => {
+    if (!curCodeEl) return;
+    curCodeEl.innerHTML = highlight(d.text) + '<span class="caret"></span>';
+    agentEl.scrollTop = agentEl.scrollHeight;
+  },
+  executing: d => {
+    if (curCodeEl) curCodeEl.innerHTML = highlight(curCodeEl.textContent);
+    curSayEl = null;
+    setStep(d.step, 'running in sandbox', 'border border-sky-600 bg-sky-950/40 text-sky-300');
+    phaseEl.textContent = 'executing in sandbox';
+  },
+  stdout: d => outBlock('stdout · step ' + d.step, d.text),
+  chart: d => {
+    const w = document.createElement('div');
+    w.innerHTML = '<div class="mono text-xs uppercase tracking-widest text-emerald-500 mb-2">chart · step ' + d.step + '</div>' +
+      '<img class="rounded-lg border border-slate-700 w-full" src="data:image/png;base64,' + d.png + '" onload="this.closest(\'.overflow-auto\').scrollTop = 1e9" />';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+  step_done: d => setStep(d.step, 'done', 'border border-emerald-700 bg-emerald-950/40 text-emerald-300'),
+  finished: () => { phaseEl.textContent = 'done'; },
+  error: d => outBlock('error', d.message),
+  replaying: () => { phaseEl.textContent = 'offline replay'; },
+  step_failed: d => setStep(d.step, 'error · retrying', 'border border-red-700 bg-red-950/40 text-red-300'),
+  shell: d => {
+    const w = document.createElement('div');
+    w.innerHTML = '<pre class="mono text-[13px] whitespace-pre-wrap bg-slate-900/60 rounded-lg p-4 overflow-x-auto">' +
+      '<span class="text-emerald-400 font-bold">$</span> <span class="text-slate-100">' + esc(d.cmd) + '</span>' +
+      (d.out ? '\n<span class="text-slate-400">' + esc(d.out) + '</span>' : '') + '</pre>';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+  mounted: d => {
+    const w = document.createElement('div');
+    w.className = 'flex items-center gap-3 rounded-lg border border-sky-700 bg-sky-950/40 px-4 py-3';
+    w.innerHTML = '<span class="text-sky-300 font-semibold">&#10003; Box folder mounted at ' + esc(d.path) + '</span>' +
+      '<span class="text-sky-400/70 text-sm">the agent sees ordinary files</span>';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+  box_file_image: d => {
+    const w = document.createElement('div');
+    w.innerHTML = '<div class="mono text-xs uppercase tracking-widest text-sky-400 mb-2">' +
+      '/mnt/box/Reviewed/' + esc(d.name) + '</div>' +
+      '<img class="rounded-lg border border-slate-700 w-full bg-white" src="data:image/png;base64,' + d.png + '" onload="this.closest(\'.overflow-auto\').scrollTop = 1e9" />';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+  box_file_text: d => {
+    const w = document.createElement('div');
+    w.innerHTML = '<div class="mono text-xs uppercase tracking-widest text-sky-400 mb-2">' +
+      '/mnt/box/Reviewed/' + esc(d.name) + '</div>' +
+      '<pre class="text-[14px] leading-relaxed whitespace-pre-wrap text-slate-200 bg-slate-900/60 rounded-lg p-4">' +
+      esc(d.text) + '</pre>';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+  box_synced: d => {
+    const w = document.createElement('div');
+    const ok = d.complete;
+    w.className = 'rounded-xl border-2 ' + (ok ? 'border-sky-500 bg-sky-950/50' : 'border-amber-600 bg-amber-950/40') + ' p-5';
+    w.innerHTML = '<div class="text-lg font-semibold ' + (ok ? 'text-sky-200' : 'text-amber-200') + '">' +
+      (ok ? '&#10003; Synced back to Box · Reviewed/' : 'Still syncing to Box…') + '</div>' +
+      '<ul class="mt-2 mono text-[14px] text-slate-200 space-y-1">' +
+      d.files.map(f => '<li>&#128196; ' + esc(f) + '</li>').join('') + '</ul>';
+    outEl.appendChild(w); outEl.scrollTop = outEl.scrollHeight;
+  },
+};
+
+function runPanelB() {
+  agentEl.innerHTML = ''; outEl.innerHTML = ''; stepsEl.innerHTML = '';
+  curCodeEl = null; curSayEl = null;
+  runBtn.disabled = true;
+  const src = new EventSource('/api/run?prompt=' + encodeURIComponent(promptEl.value));
+  src.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (d.event === 'done') { src.close(); runBtn.disabled = false; return; }
+    (bHandlers[d.event] || (() => {}))(d);
+  };
+  src.onerror = () => { src.close(); runBtn.disabled = false; phaseEl.textContent = 'connection lost'; };
+}
+runBtn.addEventListener('click', runPanelB);
+promptEl.addEventListener('keydown', e => { if (e.key === 'Enter') runPanelB(); });
+
+function loadPrompts() {
+fetch('/api/prompts').then(r => r.json()).then(p => {
+  promptEl.value = p.default;
+  p.presets.forEach(text => {
+    const c = document.createElement('button');
+    c.className = 'text-xs px-3 py-1.5 rounded-full border border-slate-700 text-slate-400 hover:border-emerald-500 hover:text-emerald-300 transition text-left';
+    c.textContent = (text.length > 58 ? text.slice(0, 58) + '…' : text);
+    c.title = text;
+    c.addEventListener('click', () => promptEl.value = text);
+    document.getElementById('b-presets').appendChild(c);
+  });
+});
+}
+loadPrompts();
+</script>
+</body>
+</html>
